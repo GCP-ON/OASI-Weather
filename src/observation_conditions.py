@@ -69,16 +69,16 @@ def _phase_angle(instant):
     return (moon - sun) % 360
 
 
-def in_new_moon_window(night_date, utc_offset_hours=-3):
-    """Seven nights either side of the approximate local calendar date of new moon."""
+def in_new_moon_window(night_date, utc_offset_hours=-3, total_window_nights=15):
+    """Return whether the night is within the centered local new-moon window."""
     offset = timedelta(hours=utc_offset_hours)
-    first = datetime.combine(night_date - timedelta(days=8), datetime.min.time())
-    for day in range(16):
+    half_window = max(0, int(total_window_nights) // 2)
+    first = datetime.combine(night_date - timedelta(days=half_window), datetime.min.time())
+    for day in range(2 * half_window + 1):
         start = first + timedelta(days=day)
         end = start + timedelta(days=1)
         if _phase_angle(start - offset) > 300 and _phase_angle(end - offset) < 60:
-            local_new_moon_date = start.date()
-            return abs((night_date - local_new_moon_date).days) <= 7
+            return True
     return False
 
 

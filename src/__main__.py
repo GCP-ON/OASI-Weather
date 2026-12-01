@@ -119,7 +119,6 @@ HISTORY_STATS_COLOR_CLASS_BY_PARAM = {
     'rain_total': 'color-location',
 }
 
-HISTORY_NEW_MOON_WINDOW_DAYS = 15
 HISTORY_HIGH_WIND_LIMIT_MS = 12.0
 
 # ============================================================================
@@ -385,36 +384,6 @@ def _nearest_cardinal_8(angle_degrees):
     cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
     idx = int((angle + 22.5) // 45) % len(cardinals)
     return cardinals[idx]
-
-
-def _moon_phase_angle_degrees(date_value):
-    """Return moon phase angle in degrees for a given date (0=new moon)."""
-    day_dt = datetime.datetime.combine(date_value, datetime.time(12, 0, 0))
-    j2000 = datetime.datetime(2000, 1, 1, 12, 0, 0)
-    delta = (day_dt - j2000).total_seconds() / 86400.0
-
-    solar_long = 280.466 + 0.9856474 * delta
-    solar_anomaly = math.radians((357.528 + 0.9856003 * delta) % 360)
-    lambda_sun = solar_long + 1.915 * math.sin(solar_anomaly) + 0.020 * math.sin(2 * solar_anomaly)
-
-    lunar_long = 218.316 + 13.176396 * delta
-    lunar_anomaly = math.radians((134.963 + 13.064993 * delta) % 360)
-    lambda_moon = lunar_long + 6.289 * math.sin(lunar_anomaly)
-
-    return (lambda_moon - lambda_sun) % 360
-
-
-def _is_within_new_moon_window(date_value, total_window_days=HISTORY_NEW_MOON_WINDOW_DAYS):
-    """Return True when date is inside a centered new-moon window.
-
-    A 15-day window means +-7 days around new moon (inclusive).
-    """
-    synodic_month_days = 29.530588853
-    half_window_days = max(0, int(total_window_days) // 2)
-    phase_angle = _moon_phase_angle_degrees(date_value)
-    phase_days = (phase_angle / 360.0) * synodic_month_days
-    distance_to_new_moon = min(phase_days, synodic_month_days - phase_days)
-    return distance_to_new_moon <= half_window_days
 
 
 history_db_min_date, history_db_max_date = _get_db_date_bounds(db_path)
@@ -3077,7 +3046,7 @@ def update_history_page(start_date, end_date, end_enabled, selected_month, selec
 
         day_icons = []
         if in_month:
-            if _is_within_new_moon_window(day):
+            if in_new_moon_window(day):
                 day_icons.append(f"<span style='{icon_style_base}color:#32cd32;'>\uf753</span>")
             if day in rainy_days_set:
                 day_icons.append(f"<span style='{icon_style_base}color:#39d3ff;'>\uf73d</span>")

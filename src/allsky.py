@@ -14,6 +14,7 @@ import datetime
 import logging
 from pathlib import Path
 import numpy as np
+from .observation_conditions import in_new_moon_window
 
 # Windows ASCOM support
 try:
@@ -297,33 +298,6 @@ def _is_nighttime(config):
         return True
 
 
-def _moon_phase_angle_degrees(date_value):
-    """Return lunar phase angle in degrees (0 = new moon)."""
-    day_dt = datetime.datetime.combine(date_value, datetime.time(12, 0, 0))
-    j2000 = datetime.datetime(2000, 1, 1, 12, 0, 0)
-    delta_days = (day_dt - j2000).total_seconds() / 86400.0
-
-    solar_long = 280.466 + 0.9856474 * delta_days
-    solar_anomaly = np.radians((357.528 + 0.9856003 * delta_days) % 360)
-    lambda_sun = solar_long + 1.915 * np.sin(solar_anomaly) + 0.020 * np.sin(2 * solar_anomaly)
-
-    lunar_long = 218.316 + 13.176396 * delta_days
-    lunar_anomaly = np.radians((134.963 + 13.064993 * delta_days) % 360)
-    lambda_moon = lunar_long + 6.289 * np.sin(lunar_anomaly)
-
-    return float((lambda_moon - lambda_sun) % 360)
-
-
-def _is_within_new_moon_window(date_value, total_window_nights=15):
-    """Return True when date is inside +/- half-window around new moon."""
-    synodic_month_days = 29.530588853
-    half_window_days = max(0, int(total_window_nights) // 2)
-    phase_angle = _moon_phase_angle_degrees(date_value)
-    phase_days = (phase_angle / 360.0) * synodic_month_days
-    distance_to_new_moon = min(phase_days, synodic_month_days - phase_days)
-    return distance_to_new_moon <= half_window_days
-
-
 def _classify_allsky_period(config):
     """Classify current all-sky period.
 
@@ -382,7 +356,7 @@ def _classify_allsky_period(config):
 
         schedule = config.get('schedule', {})
         window_nights = int(schedule.get('observation_window_nights', 15))
-        if _is_within_new_moon_window(night_anchor_date, window_nights):
+        if in_new_moon_window(night_anchor_date, total_window_nights=window_nights):
             return 'night_observation'
         return 'night_outside_window'
     except Exception as e:
@@ -902,4 +876,3 @@ def read_allsky(allsky_config_path):
             except Exception:
                 pass
         _capture_lock.release()
-
