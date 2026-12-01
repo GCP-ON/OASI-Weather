@@ -69,7 +69,12 @@
             }
 
             previousColor = currentColor;
-            return [enabled ? "On" : "Off", enabled ? "true" : "false", feedback];
+            return [
+                enabled ? "fa-solid fa-volume-high" : "fa-solid fa-volume-xmark",
+                enabled ? "true" : "false",
+                feedback,
+                enabled ? "Alerta sonoro ativado" : "Alerta sonoro desativado"
+            ];
         }
     };
 }());

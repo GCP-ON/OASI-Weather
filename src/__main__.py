@@ -593,12 +593,19 @@ app.layout = html.Div(
                 html.Div([
                     html.Div(id='info-box', className="info-box"),
                     html.Div([
-                        html.I(className='fa-solid fa-volume-high info-icon', **{'aria-hidden': 'true'}),
-                        html.Button('Off', id='observation-buzzer-toggle', n_clicks=0,
+                        html.I(className='fa-solid fa-eye info-icon', **{'aria-hidden': 'true'}),
+                        html.Span('Condições de Observação:'),
+                        html.Span(id='observation-indicator'),
+                        html.Button(html.I(id='observation-buzzer-icon',
+                                           className='fa-solid fa-volume-xmark',
+                                           **{'aria-hidden': 'true'}),
+                                    id='observation-buzzer-toggle', n_clicks=0,
                                     className='observation-buzzer-button',
+                                    title='Alerta sonoro desativado',
                                     **{'aria-pressed': 'false', 'aria-label': 'Alerta sonoro'}),
-                        html.Span('', id='observation-buzzer-feedback', role='status'),
-                    ], className='observation-buzzer-controls'),
+                    ], className='observation-status-row'),
+                    html.Div('', id='observation-buzzer-feedback',
+                             className='observation-buzzer-feedback', role='status'),
                 ], className="grid-card info-box-container"),
                 html.Div([
                     dcc.Graph(
@@ -1750,6 +1757,7 @@ def _format_wind_dir_with_cardinal(value):
         Output('loop-active-indicator', 'children'),
         Output('camera-status-indicator', 'children'),
         Output('observation-status', 'data'),
+        Output('observation-indicator', 'children'),
     ],
     [
         Input('time-range-dropdown', 'value'),
@@ -2106,35 +2114,25 @@ def update_dashboard(minutes, n_intervals):
             "Chuva (hora): ",
             html.Span(_format_metric(latest.get('rain_hour'), '.2f', 'mm/h'), className="color-location")
         ]),
-        html.P([
-            html.I(className="fa-solid fa-eye info-icon"),
-            "Condições de Observação: ",
-            html.I(
-                className='fa-solid fa-triangle-exclamation obs-danger-indicator',
-                title='Condição: Perigo',
-                **{'aria-label': 'Condição: Perigo'},
-            ) if obs_status == 'Perigo' else html.Span(
-                '',
-                title=f'Condição: {obs_status}',
-                style={
-                    'display': 'inline-block',
-                    'width': '28px',
-                    'height': '28px',
-                    'margin-left': '12px',
-                    'border-radius': '6px',
-                    'border': '2px solid #c0c0c0',
-                    'backgroundColor': obs_color,
-                    'verticalAlign': 'middle',
-                }
-            )
-        ], style={
-            'display': 'flex',
-            'justifyContent': 'center',
-            'alignItems': 'center',
-            'fontWeight': 'bold',
-            'textAlign': 'center',
-        })
     ])
+    observation_indicator = html.I(
+        className='fa-solid fa-triangle-exclamation obs-danger-indicator',
+        title='Condição: Perigo',
+        **{'aria-label': 'Condição: Perigo'},
+    ) if obs_status == 'Perigo' else html.Span(
+        '',
+        title=f'Condição: {obs_status}',
+        **{'aria-label': f'Condição: {obs_status}'},
+        style={
+            'display': 'inline-block',
+            'width': '28px',
+            'height': '28px',
+            'border-radius': '6px',
+            'border': '2px solid #c0c0c0',
+            'backgroundColor': obs_color,
+            'verticalAlign': 'middle',
+        }
+    )
     
     # Astronomical information box
     astro_info_box = html.Div([
@@ -2607,6 +2605,7 @@ def update_dashboard(minutes, n_intervals):
             style={'color': '#5eb9d2' if camera_connected else '#d95252'}
         ),
         obs_status,
+        observation_indicator,
     )
 
     dashboard_cached_outputs = outputs
@@ -2621,9 +2620,10 @@ def update_dashboard(minutes, n_intervals):
 
 app.clientside_callback(
     dash.ClientsideFunction(namespace='observationBuzzer', function_name='update'),
-    Output('observation-buzzer-toggle', 'children'),
+    Output('observation-buzzer-icon', 'className'),
     Output('observation-buzzer-toggle', 'aria-pressed'),
     Output('observation-buzzer-feedback', 'children'),
+    Output('observation-buzzer-toggle', 'title'),
     Input('observation-status', 'data'),
     Input('observation-buzzer-toggle', 'n_clicks'),
 )

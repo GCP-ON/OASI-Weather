@@ -933,19 +933,33 @@ body {
     color: #e6e6e6;
 }
 
-.observation-buzzer-controls {
+.observation-status-row {
     display: flex;
     justify-content: center;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
     padding: 2px 8px 10px;
+    color: #e0e0e0;
+    font-weight: bold;
+    text-align: center;
+}
+
+.observation-status-row .info-icon,
+.observation-status-row .obs-danger-indicator {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+.observation-buzzer-feedback {
+    text-align: center;
     color: #f1c40f;
 }
 
 .observation-buzzer-button {
-    min-width: 62px;
-    padding: 5px 14px;
+    width: 36px;
+    height: 32px;
+    padding: 0;
     border: 1px solid #667783;
     border-radius: 999px;
     background: linear-gradient(180deg, #3b4b57, #283640);
