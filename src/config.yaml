@@ -56,5 +56,6 @@ ALLSKY_CAMERA_CONFIG: "oculus.yaml"
 # Database Configuration
 DATABASE_PATH_PATTERN: "weather_data_{year}.db"  # Creates separate file per year
 DATABASE_SAVE_INTERVAL_SECONDS: 30  # Save weather to database every 30 seconds
+OBSERVATION_MAX_GAP_SECONDS: 90  # Largest gap accepted as continuous coverage for observation status
 
 #

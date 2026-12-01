@@ -58,7 +58,11 @@ import xml.etree.ElementTree as ET
 from .util import get_moon_phase, get_sun_times, get_moon_times
 from .weatherstation import read_weather_station, _build_offline_row, _format_metric
 from .allsky import read_allsky, get_camera_status
+from .allsky_contours import CONTOUR_COLORS, CONTOUR_PERCENTILES, render_allsky_contours
 from .database import WeatherDatabase, get_yearly_db_path
+from .observation_conditions import (
+    danger_days, evaluate_observation_conditions, in_new_moon_window, merge_observation_records,
+)
 import os
 
 
@@ -127,6 +131,9 @@ weather_data = []
 
 #: list: High-frequency in-memory buffer used only for wind direction visuals
 live_wind_data = []
+
+# Actual station acquisitions, independent of dashboard callback frequency.
+observation_live_data = deque()
 
 #: WeatherDatabase: Persistent storage for weather readings
 db = None
@@ -239,6 +246,7 @@ ALLSKY_FETCH_TIMEOUT_SECONDS = float(config.get('ALLSKY_FETCH_TIMEOUT_SECONDS', 
 ALLSKY_MAX_BACKOFF_SECONDS = float(config.get('ALLSKY_MAX_BACKOFF_SECONDS', 600.0))
 DASHBOARD_BUSY_GUARD_SECONDS = float(config.get('DASHBOARD_BUSY_GUARD_SECONDS', 8.0))
 LONG_RANGE_CACHE_REFRESH_SECONDS = int(config.get('LONG_RANGE_CACHE_REFRESH_SECONDS', 30))
+OBSERVATION_MAX_GAP_SECONDS = float(config.get('OBSERVATION_MAX_GAP_SECONDS', 90))
 
 station_backoff_seconds = WEATHER_FETCH_INTERVAL_SECONDS
 allsky_backoff_seconds = ALLSKY_MIN_FETCH_INTERVAL_SECONDS
@@ -548,6 +556,7 @@ app.layout = html.Div(
     className="main-container",
     children=[
         dcc.Location(id='url', refresh=False),
+        dcc.Store(id='observation-status'),
         html.Div([
             dcc.Link('Tempo Real', href='/', id='nav-link-live', className='page-nav-link'),
             dcc.Link('Histórico', href='/history', id='nav-link-history', className='page-nav-link'),
@@ -613,7 +622,14 @@ app.layout = html.Div(
             html.Div([
                 # Row 1: Weather conditions and wind rose
                 html.Div([
-                    html.Div(id='info-box', className="info-box")
+                    html.Div(id='info-box', className="info-box"),
+                    html.Div([
+                        html.I(className='fa-solid fa-volume-high info-icon', **{'aria-hidden': 'true'}),
+                        html.Button('Off', id='observation-buzzer-toggle', n_clicks=0,
+                                    className='observation-buzzer-button',
+                                    **{'aria-pressed': 'false', 'aria-label': 'Alerta sonoro'}),
+                        html.Span('', id='observation-buzzer-feedback', role='status'),
+                    ], className='observation-buzzer-controls'),
                 ], className="grid-card info-box-container"),
                 html.Div([
                     dcc.Graph(
@@ -649,6 +665,7 @@ app.layout = html.Div(
                         id='last-update-time',
                         className='allsky-timestamp'
                     ),
+                    dcc.Store(id='allsky-source', data=DEFAULT_BLACK_FRAME_URL),
                     html.Img(
                         id='all-sky-img',
                         src='data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"%3E%3Crect width="1" height="1" fill="%23000000"/%3E%3C/svg%3E',
@@ -656,31 +673,44 @@ app.layout = html.Div(
                         style={'filter': 'brightness(100%)'}
                     ),
                     html.Div([
-                        html.Label('Brilho:', className='brightness-label'),
-                        dcc.Slider(
-                            id='brightness-slider',
-                            min=5,
-                            max=1000,
-                            step=25,
-                            value=500,
-                            marks={
-#                                50: {'label': '50%', 'style': {'color': '#eef4fa'}},
-                                100: {'label': '100%', 'style': {'color': '#eef4fa'}},
-#                                150: {'label': '150%', 'style': {'color': '#eef4fa'}},
-#                                200: {'label': '200%', 'style': {'color': '#eef4fa'}},
-#                                250: {'label': '250%', 'style': {'color': '#eef4fa'}},
-                                300: {'label': '300%', 'style': {'color': '#eef4fa'}},
-#                                350: {'label': '350%', 'style': {'color': '#eef4fa'}},
-#                                400: {'label': '400%', 'style': {'color': '#eef4fa'}},
-#                                450: {'label': '450%', 'style': {'color': '#eef4fa'}},
-                                500: {'label': '500%', 'style': {'color': '#eef4fa'}},
-#                                600: {'label': '600%', 'style': {'color': '#eef4fa'}},
-                                700: {'label': '700%', 'style': {'color': '#eef4fa'}},
-#                                800: {'label': '800%', 'style': {'color': '#eef4fa'}},
-                                900: {'label': '900%', 'style': {'color': '#eef4fa'}},
-#                                1000: {'label': '1000%', 'style': {'color': '#eef4fa'}},
-                            },
-                        )
+                        html.Div([
+                            html.Div([
+                                html.Label('Brilho:', className='brightness-label'),
+                                dcc.Slider(
+                                    id='brightness-slider',
+                                    min=5,
+                                    max=1000,
+                                    step=25,
+                                    value=500,
+                                    marks={
+                                        # 50: {'label': '50%', 'style': {'color': '#eef4fa'}},
+                                        100: {'label': '100%', 'style': {'color': '#eef4fa'}},
+                                        # 150: {'label': '150%', 'style': {'color': '#eef4fa'}},
+                                        # 200: {'label': '200%', 'style': {'color': '#eef4fa'}},
+                                        # 250: {'label': '250%', 'style': {'color': '#eef4fa'}},
+                                        300: {'label': '300%', 'style': {'color': '#eef4fa'}},
+                                        # 350: {'label': '350%', 'style': {'color': '#eef4fa'}},
+                                        # 400: {'label': '400%', 'style': {'color': '#eef4fa'}},
+                                        # 450: {'label': '450%', 'style': {'color': '#eef4fa'}},
+                                        500: {'label': '500%', 'style': {'color': '#eef4fa'}},
+                                        # 600: {'label': '600%', 'style': {'color': '#eef4fa'}},
+                                        700: {'label': '700%', 'style': {'color': '#eef4fa'}},
+                                        # 800: {'label': '800%', 'style': {'color': '#eef4fa'}},
+                                        900: {'label': '900%', 'style': {'color': '#eef4fa'}},
+                                        # 1000: {'label': '1000%', 'style': {'color': '#eef4fa'}},
+                                    },
+                                )
+                            ], className='allsky-brightness-slider'),
+                            html.Div([
+                                html.Span('Contornos:', className='brightness-label'),
+                                html.Button('Off', id='allsky-contours-toggle',
+                                            n_clicks=0, disabled=True,
+                                            className='allsky-contours-button',
+                                            **{'aria-pressed': 'false', 'aria-label': 'Contornos'}),
+                            ], className='allsky-contours-switch'),
+                        ], className='allsky-controls-row'),
+                        html.Div(id='allsky-contours-legend', className='allsky-contours-legend',
+                                 role='status'),
                     ], className='brightness-control')
                 ], className='all-sky-container')
             ], className='right-half'),
@@ -750,35 +780,15 @@ app.layout = html.Div(
                         html.Ul([
                             html.Li([
                                 html.I(className='fa-solid fa-wind obs-criteria-icon obs-criteria-icon-good'),
-                                "Vento máximo (30 min) < 12 m/s"
+                                "Menos de três medições de vento ≥ 12 m/s (30 min)"
                             ]),
                             html.Li([
                                 html.I(className='fa-solid fa-cloud-rain obs-criteria-icon obs-criteria-icon-good'),
-                                "Chuva máxima (30 min) = 0"
+                                "Soma das leituras de chuva horária (3 h) = 0"
                             ]),
                             html.Li([
                                 html.I(className='fa-solid fa-temperature-low obs-criteria-icon obs-criteria-icon-good'),
-                                "Ponto de orvalho máximo (30 min) < temperatura mínima (30 min) - 2°C"
-                            ]),
-                        ])
-                    ])
-                ], className='obs-criteria-item'),
-                html.Div([
-                    html.Span('', className='obs-chip obs-chip-medium'),
-                    html.Div([
-                        html.Span("Médias:"),
-                        html.Ul([
-                            html.Li([
-                                html.I(className='fa-solid fa-wind obs-criteria-icon obs-criteria-icon-medium'),
-                                "Vento máximo (30 min) >= 12 m/s"
-                            ]),
-                            html.Li([
-                                html.I(className='fa-solid fa-cloud-rain obs-criteria-icon obs-criteria-icon-medium'),
-                                "Chuva máxima (30 min) = 0"
-                            ]),
-                            html.Li([
-                                html.I(className='fa-solid fa-temperature-low obs-criteria-icon obs-criteria-icon-medium'),
-                                "Ponto de orvalho máximo (30 min) < temperatura mínima (30 min)"
+                                "Todas as temperaturas (30 min) > ponto de orvalho + 3°C"
                             ]),
                         ])
                     ])
@@ -790,31 +800,61 @@ app.layout = html.Div(
                         html.Ul([
                             html.Li([
                                 html.I(className='fa-solid fa-wind obs-criteria-icon obs-criteria-icon-bad'),
-                                "Vento médio (30 min) >= 12 m/s"
+                                "Três ou mais medições de vento ≥ 12 m/s (30 min)"
                             ]),
                             html.Li([
                                 html.I(className='fa-solid fa-cloud-rain obs-criteria-icon obs-criteria-icon-bad'),
-                                "Chuva (hora) > 0"
+                                "Soma das leituras de chuva horária (3 h) > 0"
                             ]),
                             html.Li([
                                 html.I(className='fa-solid fa-temperature-low obs-criteria-icon obs-criteria-icon-bad'),
-                                "Ponto de orvalho >= temperatura"
+                                "Qualquer temperatura (30 min) ≤ ponto de orvalho + 3°C"
                             ]),
                         ])
                     ])
                 ], className='obs-criteria-item'),
                 html.Div([
-                    html.Span('', className='obs-chip obs-chip-na'),
+                    html.I(className='fa-solid fa-triangle-exclamation obs-criteria-icon obs-criteria-icon-bad'),
                     html.Div([
-                        html.Span("N/D:"),
+                        html.Span("Perigo (qualquer condição):"),
                         html.Ul([
                             html.Li([
-                                html.I(className='fa-solid fa-eye obs-criteria-icon obs-criteria-icon-na'),
-                                "Sem dados válidos ou durante o período diurno"
+                                html.I(className='fa-solid fa-cloud-rain obs-criteria-icon obs-criteria-icon-bad'),
+                                "Qualquer leitura de chuva horária (1 h) > 7,6 mm"
+                            ]),
+                            html.Li([
+                                html.I(className='fa-solid fa-temperature-low obs-criteria-icon obs-criteria-icon-bad'),
+                                "Qualquer temperatura (1 h) = ponto de orvalho"
                             ]),
                         ])
                     ])
                 ], className='obs-criteria-item'),
+                html.Div([
+                    html.Div([
+                        html.Span('', className='obs-chip obs-chip-medium'),
+                        html.Div([
+                            html.Span("Sem dados:"),
+                            html.Ul([
+                                html.Li([
+                                    html.I(className='fa-solid fa-eye obs-criteria-icon obs-criteria-icon-na'),
+                                    "Dados indisponíveis ou cobertura insuficiente"
+                                ]),
+                            ])
+                        ])
+                    ], className='obs-criteria-item'),
+                    html.Div([
+                        html.Span('', className='obs-chip obs-chip-na'),
+                        html.Div([
+                            html.Span("Fora da janela:"),
+                            html.Ul([
+                                html.Li([
+                                    html.I(className='fa-solid fa-eye obs-criteria-icon obs-criteria-icon-na'),
+                                    "Dia ou noite fora da janela de lua nova"
+                                ]),
+                            ])
+                        ])
+                    ], className='obs-criteria-item'),
+                ], className='obs-criteria-status-group'),
             ], className='obs-criteria-grid')
         ], className='obs-criteria-container'),
 
@@ -1008,6 +1048,11 @@ app.layout = html.Div(
                                 html.Span('\uf043', className='history-calendar-legend-icon history-calendar-legend-icon-dew'),
                                 ' Orvalho'
                             ], className='history-calendar-legend-item'),
+                            html.Span([
+                                html.Span('\uf071', className='history-calendar-legend-icon history-calendar-legend-icon-danger'),
+                                ' Perigo'
+                            ], className='history-calendar-legend-item',
+                               title='Chuva horária > 7,6 mm ou temperatura igual ao ponto de orvalho'),
                         ], className='history-calendar-legend-row')
                     ], className='history-card history-calendar-card'),
                 ], className='history-overview-row'),
@@ -1200,6 +1245,7 @@ def _acquisition_loop():
     global latest_station_error, station_fail_streak, station_backoff_seconds
     global station_future, station_future_started_at
     global next_db_save_monotonic, db_save_delay_samples, db_save_count
+    global observation_live_data
 
     station_config = config.get('WEATHER_STATION_CONFIG', 'sigma.yaml')
     if not os.path.isabs(station_config):
@@ -1245,6 +1291,10 @@ def _acquisition_loop():
                     station_future_started_at = None
 
             now = datetime.datetime.now()
+            observation_row = dict(latest_station_row) if latest_station_row is not None else _build_offline_row(now)
+            observation_live_data.append(observation_row)
+            while observation_live_data and observation_live_data[0]['date'] < now - datetime.timedelta(hours=1):
+                observation_live_data.popleft()
             now_mono = time.monotonic()
             if now_mono >= next_db_save_monotonic:
                 delay_seconds = max(0.0, now_mono - next_db_save_monotonic)
@@ -1730,6 +1780,7 @@ def _format_wind_dir_with_cardinal(value):
         Output('plot-last-update', 'children'),
         Output('loop-active-indicator', 'children'),
         Output('camera-status-indicator', 'children'),
+        Output('observation-status', 'data'),
     ],
     [
         Input('time-range-dropdown', 'value'),
@@ -1929,23 +1980,8 @@ def update_dashboard(minutes, n_intervals):
     plot_points_target = min(MAX_PLOT_POINTS, PLOT_TARGET_POINTS)
     df = _downsample_dataframe(df, plot_points_target)
 
-    # Calculate observation conditions based on last 30 minutes.
-    # Keep daytime suppression when known, but do not get stuck in N/D when
-    # sunrise/sunset are temporarily unavailable.
     daytime_state = _compute_daytime_state(sunrise, sunset)
-    is_daytime = (daytime_state is True)
-
     cutoff_30min = now - datetime.timedelta(minutes=30)
-
-    def _row_has_valid_obs_metrics(row):
-        """Return True when row has all metrics required for obs-condition scoring."""
-        wind = row.get('wind_speed', np.nan)
-        temp = row.get('temperature', np.nan)
-        dew = row.get('dew_point', np.nan)
-        rain = row.get('rain_hour', np.nan)
-        return (not pd.isna(wind)) and (not pd.isna(temp)) and (not pd.isna(dew)) and (not pd.isna(rain))
-
-    # Prefer in-memory points for responsive 2s updates; DB is fallback only.
     recent_memory = [row for row in weather_data if row['date'] >= cutoff_30min]
     if recent_memory:
         last_30min = list(recent_memory)
@@ -1955,61 +1991,30 @@ def update_dashboard(minutes, n_intervals):
             last_30min = db_last_30.to_dict('records')
         else:
             last_30min = [row for row in live_wind_data if row['date'] >= cutoff_30min]
-
-    # Keep 2s responsiveness by appending current reading if it is newer than DB window.
     if new_row.get('date') is not None and new_row['date'] >= cutoff_30min:
         has_wind = not pd.isna(new_row.get('wind_dir', np.nan)) and not pd.isna(new_row.get('wind_speed', np.nan))
-        if has_wind:
-            if not last_30min or pd.to_datetime(last_30min[-1].get('date')) != pd.to_datetime(new_row['date']):
-                last_30min.append(new_row)
+        if has_wind and (not last_30min or pd.to_datetime(last_30min[-1].get('date')) != pd.to_datetime(new_row['date'])):
+            last_30min.append(new_row)
+    if daytime_state is None:
+        observation_window = None
+    elif daytime_state:
+        observation_window = False
+    else:
+        sunrise_time = datetime.time.fromisoformat(sunrise)
+        local_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3)))
+        night_date = local_now.date() - datetime.timedelta(days=1) if local_now.time() < sunrise_time else local_now.date()
+        observation_window = in_new_moon_window(night_date)
 
-    # After sunset, keep observation status updated even if the last 30 minutes
-    # still contain daytime-only data or sparse samples. In that case, fallback
-    # to the newest valid persisted rows so status does not remain N/D.
-    obs_rows = list(last_30min)
-    if not is_daytime:
-        valid_obs_rows = [row for row in obs_rows if _row_has_valid_obs_metrics(row)]
-        if not valid_obs_rows:
-            fallback_recent = db.get_readings_since(minutes=720, max_rows=3000)
-            if not fallback_recent.empty:
-                fallback_rows = fallback_recent.to_dict('records')
-                valid_obs_rows = [row for row in fallback_rows if _row_has_valid_obs_metrics(row)]
-            if valid_obs_rows:
-                # Use a bounded recent sample to keep behavior stable.
-                obs_rows = valid_obs_rows[-30:]
-
-    obs_color = '#808080'  # Gray (N/D or daytime)
-    obs_status = 'N/D'
-
-    if (not is_daytime) and obs_rows:
-        # Extract 30-minute window metrics, filtering out invalid values.
-        wind_speeds = [row.get('wind_speed', np.nan) for row in obs_rows if not pd.isna(row.get('wind_speed', np.nan))]
-        temperatures = [row.get('temperature', np.nan) for row in obs_rows if not pd.isna(row.get('temperature', np.nan))]
-        dew_points = [row.get('dew_point', np.nan) for row in obs_rows if not pd.isna(row.get('dew_point', np.nan))]
-        rain_values = [row.get('rain_hour', np.nan) for row in obs_rows if not pd.isna(row.get('rain_hour', np.nan))]
-        
-        wind_speed_max = max(wind_speeds) if wind_speeds else np.nan
-        temp_min = min(temperatures) if temperatures else np.nan
-        dew_point_max = max(dew_points) if dew_points else np.nan
-        rain_max = max(rain_values) if rain_values else np.nan
-        
-        # Determine observation conditions color and status
-        if (not pd.isna(wind_speed_max)
-                and not pd.isna(temp_min)
-                and not pd.isna(dew_point_max)
-                and not pd.isna(rain_max)):
-            # Green: wind max below 12, no rain, and dew-point margin of 2°C.
-            if wind_speed_max < 12 and rain_max == 0 and dew_point_max < temp_min - 2:
-                obs_color = '#2ecc71'  # Green
-                obs_status = 'Boas'
-            # Yellow: wind max >= 12, no rain, and dew point below minimum temperature.
-            elif wind_speed_max >= 12 and rain_max == 0 and dew_point_max < temp_min:
-                obs_color = '#f1c40f'  # Yellow
-                obs_status = 'Médias'
-            # Red: otherwise
-            else:
-                obs_color = '#e74c3c'  # Red
-                obs_status = 'Ruins'
+    live_observations = list(observation_live_data.copy())
+    obs_records = merge_observation_records(weather_data, live_observations)
+    obs_status = evaluate_observation_conditions(
+        obs_records, now, observation_window, OBSERVATION_MAX_GAP_SECONDS
+    )
+    obs_color = {
+        'Boas': '#2ecc71', 'Ruins': '#e74c3c',
+        'Sem dados': '#f1c40f', 'Fora da janela': '#808080',
+        'Perigo': '#e74c3c',
+    }[obs_status]
 
     # Wind rose data is rebuilt every callback tick (2s) from the full
     # 30-minute DB window plus the live 2-second buffer overlay. This keeps
@@ -2135,7 +2140,11 @@ def update_dashboard(minutes, n_intervals):
         html.P([
             html.I(className="fa-solid fa-eye info-icon"),
             "Condições de Observação: ",
-            html.Span(
+            html.I(
+                className='fa-solid fa-triangle-exclamation obs-danger-indicator',
+                title='Condição: Perigo',
+                **{'aria-label': 'Condição: Perigo'},
+            ) if obs_status == 'Perigo' else html.Span(
                 '',
                 title=f'Condição: {obs_status}',
                 style={
@@ -2495,9 +2504,9 @@ def update_dashboard(minutes, n_intervals):
             ),
             go.Scatter(
                 x=df['date'],
-                y=np.full(len(df), 12.0),
+                y=np.full(len(df), 10.0),
                 mode='lines',
-                name='12 m/s',
+                name='10 m/s',
                 line={'color': '#e74c3c', 'width': 2, 'dash': 'dash'}
             )
         ],
@@ -2627,7 +2636,8 @@ def update_dashboard(minutes, n_intervals):
             f"Câmera de todo céu: {'Conectado' if camera_connected else 'Desconectado'}",
             className='status-indicator',
             style={'color': '#5eb9d2' if camera_connected else '#d95252'}
-        )
+        ),
+        obs_status,
     )
 
     dashboard_cached_outputs = outputs
@@ -2640,9 +2650,19 @@ def update_dashboard(minutes, n_intervals):
     return outputs
 
 
+app.clientside_callback(
+    dash.ClientsideFunction(namespace='observationBuzzer', function_name='update'),
+    Output('observation-buzzer-toggle', 'children'),
+    Output('observation-buzzer-toggle', 'aria-pressed'),
+    Output('observation-buzzer-feedback', 'children'),
+    Input('observation-status', 'data'),
+    Input('observation-buzzer-toggle', 'n_clicks'),
+)
+
+
 @app.callback(
     [
-        Output('all-sky-img', 'src'),
+        Output('allsky-source', 'data'),
         Output('last-update-time', 'children'),
     ],
     [
@@ -2709,6 +2729,38 @@ def update_allsky_image(_n_intervals):
         )
 
     return latest_allsky_url or DEFAULT_BLACK_FRAME_URL, html.Span("Última atualização: N/D")
+
+
+@app.callback(
+    Output('all-sky-img', 'src'),
+    Output('allsky-contours-legend', 'children'),
+    Output('allsky-contours-toggle', 'children'),
+    Output('allsky-contours-toggle', 'aria-pressed'),
+    Output('allsky-contours-toggle', 'disabled'),
+    Input('allsky-source', 'data'),
+    Input('allsky-contours-toggle', 'n_clicks'),
+)
+def update_allsky_contours(source, clicks):
+    """Toggle per-viewer contours without changing the saved camera image."""
+    source = source or DEFAULT_BLACK_FRAME_URL
+    enabled = bool((clicks or 0) % 2)
+    image_path = os.path.join(os.path.dirname(__file__), 'data', 'allsky', 'latest.jpg')
+    if urlparse.urlparse(source).path != '/allsky/latest.jpg' or not os.path.isfile(image_path):
+        return source, '', 'Off', 'false', True
+    if not enabled:
+        return source, '', 'Off', 'false', False
+    try:
+        with open(image_path, 'rb') as image_file:
+            rendered, levels = render_allsky_contours(image_file.read())
+    except (OSError, ValueError) as exc:
+        app.logger.warning("Não foi possível gerar contornos all-sky: %s", exc)
+        return source, f'Contornos indisponíveis: {exc}', 'On', 'true', False
+    legend = [html.Span('Brilho relativo:')]
+    legend.extend(
+        html.Span(f'P{percentile} — {level:.2f}', style={'color': color})
+        for percentile, level, color in zip(CONTOUR_PERCENTILES, levels, CONTOUR_COLORS)
+    )
+    return rendered, legend, 'On', 'true', False
 
 
 @app.callback(
@@ -2922,9 +2974,15 @@ def update_history_page(start_date, end_date, end_enabled, selected_month, selec
     rainy_days_set = set()
     high_wind_days_set = set()
     dew_ge_temp_days_set = set()
+    danger_days_set = set()
     if not month_df.empty:
         month_df = month_df.sort_values('date')
         month_day_counts = month_df.groupby(month_df['date'].dt.floor('D')).size()
+        danger_columns = ('date', 'wind_speed', 'rain_hour', 'temperature', 'dew_point')
+        danger_days_set = danger_days(
+            dict(zip(danger_columns, values))
+            for values in month_df.loc[:, danger_columns].itertuples(index=False, name=None)
+        )
 
         rain_mask = pd.Series(False, index=month_df.index)
         for rain_col in ('rain_min', 'rain_hour', 'rain_day'):
@@ -3028,11 +3086,11 @@ def update_history_page(start_date, end_date, end_enabled, selected_month, selec
             if day in dew_ge_temp_days_set:
                 day_icons.append(f"<span style='{icon_style_base}color:#7bd7ff;'>\uf043</span>")
 
-        day_text = str(day.day)
+        day_text = f"<b>{day.day}</b>"
+        if in_month and day in danger_days_set:
+            day_text += f"&nbsp;<span style='{icon_style_base}color:#e74c3c;'>\uf071</span>"
         if day_icons:
-            day_text = f"<b>{day.day}</b><br>{'&nbsp;'.join(day_icons)}"
-        else:
-            day_text = f"<b>{day.day}</b>"
+            day_text += f"<br>{'&nbsp;'.join(day_icons)}"
 
         annotations.append(dict(
             x=col,
@@ -3257,7 +3315,7 @@ def update_history_page(start_date, end_date, end_enabled, selected_month, selec
     wind_fig = go.Figure(
         data=[
             go.Scatter(x=plot_df['date'], y=wind_series, mode='lines', line={'color': '#76d465'}, name='Velocidade do Vento', showlegend=False),
-            go.Scatter(x=plot_df['date'], y=np.full(len(plot_df), 12.0), mode='lines', name='12 m/s', line={'color': '#e74c3c', 'width': 2, 'dash': 'dash'})
+            go.Scatter(x=plot_df['date'], y=np.full(len(plot_df), 10.0), mode='lines', name='10 m/s', line={'color': '#e74c3c', 'width': 2, 'dash': 'dash'})
         ],
         layout={
             'template': 'plotly_dark',
@@ -3494,4 +3552,3 @@ if __name__ == '__main__':
         dev_tools_hot_reload=False,
         threaded=True,
     )
-
