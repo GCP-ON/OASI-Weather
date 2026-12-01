@@ -58,7 +58,7 @@ import xml.etree.ElementTree as ET
 from .util import get_moon_phase, get_sun_times, get_moon_times
 from .weatherstation import read_weather_station, _build_offline_row, _format_metric
 from .allsky import read_allsky, get_camera_status
-from .allsky_contours import CONTOUR_COLORS, CONTOUR_PERCENTILES, render_allsky_contours
+from .allsky_contours import render_allsky_contours, render_allsky_image
 from .database import WeatherDatabase, get_yearly_db_path
 from .observation_conditions import (
     danger_days, evaluate_observation_conditions, in_new_moon_window, merge_observation_records,
@@ -650,7 +650,7 @@ app.layout = html.Div(
                                     min=5,
                                     max=1000,
                                     step=25,
-                                    value=500,
+                                    value=100,
                                     marks={
                                         # 50: {'label': '50%', 'style': {'color': '#eef4fa'}},
                                         100: {'label': '100%', 'style': {'color': '#eef4fa'}},
@@ -2716,20 +2716,21 @@ def update_allsky_contours(source, clicks):
     image_path = os.path.join(os.path.dirname(__file__), 'data', 'allsky', 'latest.jpg')
     if urlparse.urlparse(source).path != '/allsky/latest.jpg' or not os.path.isfile(image_path):
         return source, '', 'Off', 'false', True
-    if not enabled:
-        return source, '', 'Off', 'false', False
     try:
         with open(image_path, 'rb') as image_file:
-            rendered, levels = render_allsky_contours(image_file.read())
+            image_bytes = image_file.read()
+        adjusted = render_allsky_image(image_bytes)
+    except (OSError, ValueError) as exc:
+        app.logger.warning("Não foi possível ajustar o contraste all-sky: %s", exc)
+        return source, f'Contraste indisponível: {exc}', 'Off', 'false', True
+    if not enabled:
+        return adjusted, '', 'Off', 'false', False
+    try:
+        rendered, _ = render_allsky_contours(image_bytes)
     except (OSError, ValueError) as exc:
         app.logger.warning("Não foi possível gerar contornos all-sky: %s", exc)
-        return source, f'Contornos indisponíveis: {exc}', 'On', 'true', False
-    legend = [html.Span('Brilho relativo:')]
-    legend.extend(
-        html.Span(f'P{percentile} — {level:.2f}', style={'color': color})
-        for percentile, level, color in zip(CONTOUR_PERCENTILES, levels, CONTOUR_COLORS)
-    )
-    return rendered, legend, 'On', 'true', False
+        return adjusted, f'Contornos indisponíveis: {exc}', 'On', 'true', False
+    return rendered, '', 'On', 'true', False
 
 
 @app.callback(

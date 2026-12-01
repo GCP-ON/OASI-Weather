@@ -968,10 +968,10 @@ body {
 }
 
 .observation-buzzer-button[aria-pressed="true"] {
-    border-color: #56cf9b;
-    background: linear-gradient(180deg, #247759, #18563f);
-    box-shadow: 0 2px 8px rgba(46, 204, 113, 0.25);
-    color: #e8fff4;
+    border-color: #5eb9d2;
+    background: linear-gradient(180deg, #286f87, #1d5063);
+    box-shadow: 0 2px 8px rgba(94, 185, 210, 0.25);
+    color: #e8f8ff;
 }
 
 .obs-criteria-grid {
