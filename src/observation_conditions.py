@@ -13,7 +13,11 @@ def _number(value):
 
 
 def _valid(row, fields):
-    return all(_number(row.get(field)) is not None for field in fields)
+    for field in fields:
+        value = _number(row.get(field))
+        if value is None or (field == "rain_hour" and value < 0):
+            return False
+    return True
 
 
 def danger_conditions(row):
@@ -40,8 +44,11 @@ def danger_days(records):
 
 def _covered(rows, fields, now, duration, max_gap):
     start = now - duration
-    selected = [row for row in rows if start <= row["date"] <= now]
-    if not selected or any(not _valid(row, fields) for row in selected):
+    selected = [
+        row for row in rows
+        if start <= row["date"] <= now and _valid(row, fields)
+    ]
+    if not selected:
         return False
     times = [start] + [row["date"] for row in selected] + [now]
     return all(b - a <= max_gap for a, b in zip(times, times[1:]))
@@ -120,10 +127,9 @@ def evaluate_observation_conditions(records, now, in_window, max_gap_seconds):
 
     gap = timedelta(seconds=max_gap_seconds)
     if (
-        not _covered(rows, ("wind_speed", "temperature", "dew_point"),
-                     now, timedelta(minutes=30), gap)
+        not _covered(rows, ("wind_speed",), now, timedelta(minutes=30), gap)
+        or not _covered(rows, ("temperature", "dew_point"), now, timedelta(minutes=30), gap)
         or not _covered(rows, ("rain_hour",), now, timedelta(hours=3), gap)
-        or any(_number(row["rain_hour"]) < 0 for row in rows if _valid(row, ("rain_hour",)))
     ):
         return "Sem dados"
     return "Boas"

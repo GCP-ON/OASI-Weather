@@ -822,7 +822,8 @@ app.layout = html.Div(
                             html.Ul([
                                 html.Li([
                                     html.I(className='fa-solid fa-eye obs-criteria-icon obs-criteria-icon-na'),
-                                    "Dados indisponíveis ou cobertura insuficiente"
+                                    "Dados indisponíveis ou cobertura insuficiente "
+                                    f"(intervalo entre leituras válidas acima de {OBSERVATION_MAX_GAP_SECONDS:g} s)"
                                 ]),
                             ])
                         ])
