@@ -551,13 +551,27 @@ body {
     flex-direction: column;
 }
 
-.all-sky-img {
-    width: 100%;
+.allsky-image-layers {
+    position: relative;
     flex: 1;
-    border: none;
+    min-height: 0;
     background-color: #000000;
+    border-radius: 6px;
+}
+
+.all-sky-img,
+.allsky-contours-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
     object-fit: contain;
     border-radius: 6px;
+}
+
+.allsky-contours-overlay {
+    pointer-events: none;
 }
 
 .allsky-timestamp {

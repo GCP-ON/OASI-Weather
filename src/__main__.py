@@ -67,6 +67,7 @@ import os
 
 
 DEFAULT_BLACK_FRAME_URL = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"%3E%3Crect width="1" height="1" fill="%23000000"/%3E%3C/svg%3E'
+TRANSPARENT_OVERLAY_URL = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"%3E%3C/svg%3E'
 
 HISTORY_PARAMETER_CONFIG = {
     'temperature': {'label': 'Temperatura (°C)', 'color': '#ef5c42'},
@@ -642,12 +643,20 @@ app.layout = html.Div(
                         className='allsky-timestamp'
                     ),
                     dcc.Store(id='allsky-source', data=DEFAULT_BLACK_FRAME_URL),
-                    html.Img(
-                        id='all-sky-img',
-                        src='data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"%3E%3Crect width="1" height="1" fill="%23000000"/%3E%3C/svg%3E',
-                        className='all-sky-img',
-                        style={'filter': 'brightness(100%)'}
-                    ),
+                    html.Div([
+                        html.Img(
+                            id='all-sky-img',
+                            src=DEFAULT_BLACK_FRAME_URL,
+                            className='all-sky-img',
+                            style={'filter': 'brightness(100%)'}
+                        ),
+                        html.Img(
+                            id='allsky-contours-overlay',
+                            src=TRANSPARENT_OVERLAY_URL,
+                            className='allsky-contours-overlay',
+                            **{'aria-hidden': 'true'},
+                        ),
+                    ], className='allsky-image-layers'),
                     html.Div([
                         html.Div([
                             html.Div([
@@ -2702,6 +2711,7 @@ def update_allsky_image(_n_intervals):
 
 @app.callback(
     Output('all-sky-img', 'src'),
+    Output('allsky-contours-overlay', 'src'),
     Output('allsky-contours-legend', 'children'),
     Output('allsky-contours-toggle', 'children'),
     Output('allsky-contours-toggle', 'aria-pressed'),
@@ -2715,22 +2725,22 @@ def update_allsky_contours(source, clicks):
     enabled = bool((clicks or 0) % 2)
     image_path = os.path.join(os.path.dirname(__file__), 'data', 'allsky', 'latest.jpg')
     if urlparse.urlparse(source).path != '/allsky/latest.jpg' or not os.path.isfile(image_path):
-        return source, '', 'Off', 'false', True
+        return source, TRANSPARENT_OVERLAY_URL, '', 'Off', 'false', True
     try:
         with open(image_path, 'rb') as image_file:
             image_bytes = image_file.read()
         adjusted = render_allsky_image(image_bytes)
     except (OSError, ValueError) as exc:
         app.logger.warning("Não foi possível ajustar o contraste all-sky: %s", exc)
-        return source, f'Contraste indisponível: {exc}', 'Off', 'false', True
+        return source, TRANSPARENT_OVERLAY_URL, f'Contraste indisponível: {exc}', 'Off', 'false', True
     if not enabled:
-        return adjusted, '', 'Off', 'false', False
+        return adjusted, TRANSPARENT_OVERLAY_URL, '', 'Off', 'false', False
     try:
         rendered, _ = render_allsky_contours(image_bytes)
     except (OSError, ValueError) as exc:
         app.logger.warning("Não foi possível gerar contornos all-sky: %s", exc)
-        return adjusted, f'Contornos indisponíveis: {exc}', 'On', 'true', False
-    return rendered, '', 'On', 'true', False
+        return adjusted, TRANSPARENT_OVERLAY_URL, f'Contornos indisponíveis: {exc}', 'On', 'true', False
+    return adjusted, rendered, '', 'On', 'true', False
 
 
 @app.callback(

@@ -52,8 +52,8 @@ def render_allsky_image(image_bytes):
 
 @lru_cache(maxsize=2)
 def render_allsky_contours(image_bytes):
-    """Return the adjusted image with contour lines and their legend."""
-    visible, gray, mask = _prepare_allsky_image(image_bytes)
+    """Return transparent contour lines and their legend."""
+    _, gray, mask = _prepare_allsky_image(image_bytes)
     width, height = gray.size
     radius = max(1.0, min(height, width) * 0.01)
     smooth = np.asarray(
@@ -82,6 +82,4 @@ def render_allsky_contours(image_bytes):
         axis.set_axis_off()
         output = BytesIO()
         canvas.print_png(output)
-    with Image.open(BytesIO(output.getvalue())) as overlay:
-        rendered = Image.alpha_composite(visible.convert("RGBA"), overlay.convert("RGBA"))
-    return _png_data_url(rendered), tuple(levels)
+    return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii"), tuple(levels)
